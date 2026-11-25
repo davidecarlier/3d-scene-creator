@@ -6,6 +6,10 @@ import { Tween, Group, Easing } from "@tweenjs/tween.js";
 import type * as CANNON from "cannon-es";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { Sky } from "three/examples/jsm/objects/Sky.js";
+import { Water } from "three/examples/jsm/objects/Water.js";
+import { CSS2DRenderer, CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import type {
   LightingOptions,
   AnimatedModel,
@@ -13,6 +17,12 @@ import type {
   PlayAnimationOptions,
   PhysicsOptions,
   PhysicsBodyOptions,
+  EnvironmentOptions,
+  FrameOptions,
+  PickingOptions,
+  RendererOptions,
+  SkyOptions,
+  WaterOptions,
 } from "../types";
 
 export class SceneCreator {
@@ -68,6 +78,44 @@ export class SceneCreator {
   private pointerDownX: number = 0;
   private pointerDownY: number = 0;
   private pointerDragging: boolean = false;
+  // Optional predicate narrowing which objects picking can hit (see enablePicking).
+  private pickFilter?: (object: THREE.Object3D) => boolean;
+  private pickResolve?: (object: THREE.Object3D) => THREE.Object3D | null | undefined;
+  // Aborts every DOM listener added by enablePicking() in one go.
+  private pickingAbort?: AbortController;
+
+  // The tweens of the camera flight in progress (see moveCamera) and the
+  // controls' enabled state from before it started.
+  private cameraTweens: Tween<any>[] = [];
+  private controlsEnabledBeforeFlight?: boolean;
+  // Last pointer position seen over the canvas, hit-tested once per frame for hover.
+  private pendingHover?: { x: number; y: number };
+  private pickTargets?: THREE.Object3D[];
+
+  // Set by requestRender() to draw the next frame even if nothing moved.
+  private needsRender: boolean = true;
+  // Keeps the canvas sized to its container (falls back to window resize).
+  private resizeObserver?: ResizeObserver;
+  private onWindowResize = () => this.handleResize();
+  // Prefiltered environment map created by addEnvironment(), disposed with the scene.
+  private environmentTarget?: THREE.WebGLRenderTarget;
+  // Callbacks run every frame (see onFrame). While any exists the loop draws continuously.
+  private frameCallbacks: Set<(delta: number, elapsed: number) => void> = new Set();
+  private elapsed: number = 0;
+  // False while the container is scrolled out of view: the loop then skips all work.
+  private onScreen: boolean = true;
+  private visibilityObserver?: IntersectionObserver;
+  // Overlay renderer for HTML labels anchored to objects (see addLabel), created on demand.
+  private labelRenderer?: CSS2DRenderer;
+  /** The key light created by addLighting(), so other features (the sky) can steer it. */
+  keyLight?: THREE.DirectionalLight;
+  /** Direction towards the sun set by addSky() (unit vector). */
+  sunDirection?: THREE.Vector3;
+  /** The sky dome created by addSky(). */
+  sky?: Sky;
+  /** The animated water surface created by addWater(). */
+  water?: Water;
+  private stopWaterAnimation?: () => void;
 
   /**
    * Initialize a 3D scene with Three.js and tween.js
@@ -75,17 +123,22 @@ export class SceneCreator {
    * @param scale - Scale factor for the scene (default: 1)
    * @param camPos - Initial camera position (default: 10, 10, 10)
    * @param targetPos - Initial camera target (default: 0, 0, 0)
+   * @param rendererOptions - WebGL renderer options, e.g. a logarithmic depth
+   *   buffer for scenes mixing millimetres and kilometres
    */
-  constructor(container?: HTMLElement, scale?: number, camPos?: THREE.Vector3, targetPos?: THREE.Vector3) {
+  constructor(container?: HTMLElement, scale?: number, camPos?: THREE.Vector3, targetPos?: THREE.Vector3, rendererOptions: RendererOptions = {}) {
     if (container && !(container instanceof HTMLElement)) {
       throw new Error('Container must be a valid HTMLElement');
     }
 
     this.scene = new THREE.Scene();
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      alpha: true
+      antialias: rendererOptions.antialias ?? true,
+      alpha: rendererOptions.alpha ?? true,
+      logarithmicDepthBuffer: rendererOptions.logarithmicDepthBuffer ?? false,
     });
+    // Sharp output on high-density screens, capped at 2x to keep fill rate sane.
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
     // Initialize picking/raycasting
     this.raycaster = new THREE.Raycaster();
@@ -122,10 +175,19 @@ export class SceneCreator {
     var cameraTarget = this.initialTargetPos;
     this.camera.lookAt(cameraTarget);
 
-    this.resizeListener();
     if (container) {
       this.attachRenderer(container);
     }
+  }
+
+  /**
+   * Draw the next frame even if the camera did not move. The render loop only
+   * draws on change, so call this after adding, removing or editing objects.
+   * @returns this for method chaining
+   */
+  requestRender() {
+    this.needsRender = true;
+    return this;
   }
 
   /**
@@ -198,6 +260,10 @@ export class SceneCreator {
       .onComplete(() => {
         this.animating--;
         if (onComplete) onComplete();
+      })
+      // A stopped tween never completes: release its hold on the render loop too.
+      .onStop(() => {
+        this.animating--;
       })
       .start();
   }
@@ -274,14 +340,368 @@ export class SceneCreator {
    */
   attachRenderer(container: HTMLElement) {
     this.container = container;
+    this.handleResize();
+    this.container.appendChild(this.renderer.domElement);
+    this.renderer.domElement.style.display = "block";
+    this.scene.updateMatrixWorld(true);
+    this.watchContainerSize();
+    this.watchVisibility();
+    this.startRenderLoop();
+    return this;
+  }
+
+  /**
+   * Run a function every frame, before drawing, with the seconds since the
+   * last frame and since the scene started. While at least one callback is
+   * registered the scene is drawn continuously (for water, bobbing, swaying).
+   * @param fn - Called with (delta, elapsed) in seconds
+   * @returns A function that unregisters the callback
+   */
+  onFrame(fn: (delta: number, elapsed: number) => void) {
+    this.frameCallbacks.add(fn);
+    return () => {
+      this.frameCallbacks.delete(fn);
+    };
+  }
+
+  /**
+   * Add a physically based sky (three's Sky shader) with the sun at the given
+   * elevation and azimuth. The key light from addLighting() is moved to the
+   * sun, and by default the sky also becomes the environment map, so metals
+   * and water reflect it.
+   * @param options - Sun position, haze and whether to light the scene with it
+   * @returns this for method chaining
+   */
+  addSky(options: SkyOptions = {}) {
+    const {
+      elevation = 35,
+      azimuth = 160,
+      turbidity = 4,
+      rayleigh = 1.2,
+      mieCoefficient = 0.004,
+      mieDirectionalG = 0.8,
+      environment = true,
+      environmentIntensity = 1,
+      size = 4000,
+    } = options;
+
+    if (this.sky) {
+      this.sky.removeFromParent();
+      SceneCreator.disposeObject(this.sky);
+    }
+    const sky = new Sky();
+    sky.scale.setScalar(size);
+    const uniforms = sky.material.uniforms;
+    uniforms.turbidity.value = turbidity;
+    uniforms.rayleigh.value = rayleigh;
+    uniforms.mieCoefficient.value = mieCoefficient;
+    uniforms.mieDirectionalG.value = mieDirectionalG;
+
+    const sun = new THREE.Vector3().setFromSphericalCoords(
+      1,
+      THREE.MathUtils.degToRad(90 - elevation),
+      THREE.MathUtils.degToRad(azimuth)
+    );
+    uniforms.sunPosition.value.copy(sun);
+    this.sunDirection = sun;
+
+    if (this.keyLight) {
+      this.keyLight.position.copy(sun).multiplyScalar(30);
+    }
+
+    if (environment) {
+      // Prefilter a copy of the sky (alone in its own scene) into an environment map.
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const skyScene = new THREE.Scene();
+      const skyCopy = new Sky();
+      skyCopy.scale.setScalar(size);
+      skyCopy.material.uniforms = THREE.UniformsUtils.clone(uniforms);
+      skyScene.add(skyCopy);
+      this.environmentTarget?.dispose();
+      this.environmentTarget = pmrem.fromScene(skyScene);
+      skyCopy.geometry.dispose();
+      skyCopy.material.dispose();
+      pmrem.dispose();
+      this.scene.environment = this.environmentTarget.texture;
+      this.scene.environmentIntensity = environmentIntensity;
+    }
+
+    this.sky = sky;
+    this.scene.add(sky);
+    return this.requestRender();
+  }
+
+  /**
+   * Add an animated, reflective water surface (three's Water shader) as a
+   * horizontal plane. Its ripples come from a normal map generated in code, so
+   * nothing is downloaded. Reflects the sky and anything above it; with `alpha`
+   * below 1 what lies underneath shows through.
+   * @param options - Size, height, colours, ripple strength and speed
+   * @returns this for method chaining
+   */
+  addWater(options: WaterOptions = {}) {
+    const {
+      size = 2000,
+      height = 0,
+      color = 0x0d5873,
+      sunColor = 0xffffff,
+      distortion = 2.5,
+      alpha = 1,
+      speed = 0.6,
+      rippleScale = 1,
+      textureSize = 512,
+    } = options;
+
+    this.removeWater();
+    const normals = SceneCreator.waterNormals();
+    const water = new Water(new THREE.PlaneGeometry(size, size), {
+      textureWidth: textureSize,
+      textureHeight: textureSize,
+      waterNormals: normals,
+      sunDirection: (this.sunDirection ?? new THREE.Vector3(0.7, 0.7, 0)).clone(),
+      sunColor,
+      waterColor: color,
+      distortionScale: distortion,
+      alpha,
+      fog: this.scene.fog !== null,
+    });
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = height;
+    // The shader samples the ripples in world units: a bigger size means smaller ripples.
+    water.material.uniforms.size.value = rippleScale;
+    if (alpha < 1) {
+      water.material.transparent = true;
+      water.material.depthWrite = false;
+    }
+    this.water = water;
+    this.scene.add(water);
+    this.stopWaterAnimation = this.onFrame((delta) => {
+      water.material.uniforms.time.value += delta * speed;
+    });
+    return this.requestRender();
+  }
+
+  /**
+   * Remove the water added with addWater() and free its memory.
+   * @returns this for method chaining
+   */
+  removeWater() {
+    this.stopWaterAnimation?.();
+    this.stopWaterAnimation = undefined;
+    if (this.water) {
+      this.water.removeFromParent();
+      SceneCreator.disposeObject(this.water);
+      this.water = undefined;
+    }
+    return this.requestRender();
+  }
+
+  /**
+   * A tileable water normal map: a sum of sine waves whose frequencies are
+   * whole numbers, so the texture repeats seamlessly.
+   */
+  static waterNormals(size = 256) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = size;
+    const context = canvas.getContext("2d")!;
+    const image = context.createImageData(size, size);
+    const waves = Array.from({ length: 14 }, (_, i) => {
+      const angle = Math.random() * Math.PI * 2;
+      const frequency = 2 + Math.round(Math.random() * (i < 5 ? 4 : 14));
+      return {
+        kx: Math.round(Math.cos(angle) * frequency),
+        ky: Math.round(Math.sin(angle) * frequency),
+        amplitude: 1 / (1 + i * 0.6),
+        phase: Math.random() * Math.PI * 2,
+      };
+    });
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        let dx = 0;
+        let dy = 0;
+        for (const w of waves) {
+          const t = (2 * Math.PI * (w.kx * x + w.ky * y)) / size + w.phase;
+          const c = Math.cos(t) * w.amplitude;
+          dx += c * w.kx;
+          dy += c * w.ky;
+        }
+        const normal = new THREE.Vector3(-dx * 0.035, -dy * 0.035, 1).normalize();
+        const i = (y * size + x) * 4;
+        image.data[i] = (normal.x * 0.5 + 0.5) * 255;
+        image.data[i + 1] = (normal.y * 0.5 + 0.5) * 255;
+        image.data[i + 2] = (normal.z * 0.5 + 0.5) * 255;
+        image.data[i + 3] = 255;
+      }
+    }
+    context.putImageData(image, 0, 0);
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    return texture;
+  }
+
+  /**
+   * Anchor an HTML element to an object: it follows the object on screen (a
+   * label, a hotspot, a tooltip). The element can be interactive; the overlay
+   * itself lets clicks through.
+   * @param object - The object to follow
+   * @param element - The element to show
+   * @param offset - Position relative to the object (default: its origin)
+   * @returns The label object; remove it with removeLabel()
+   */
+  addLabel(object: THREE.Object3D, element: HTMLElement, offset?: THREE.Vector3) {
+    if (!this.labelRenderer) {
+      this.labelRenderer = new CSS2DRenderer();
+      const overlay = this.labelRenderer.domElement;
+      overlay.style.position = "absolute";
+      overlay.style.inset = "0";
+      overlay.style.pointerEvents = "none";
+      this.labelRenderer.setSize(this.cWidth, this.cHeight);
+      // The overlay is laid over the canvas: the container must be its positioning parent.
+      if (this.container && getComputedStyle(this.container).position === "static") {
+        this.container.style.position = "relative";
+      }
+      this.container?.appendChild(overlay);
+    }
+    element.style.pointerEvents ||= "auto";
+    const label = new CSS2DObject(element);
+    if (offset) label.position.copy(offset);
+    object.add(label);
+    this.requestRender();
+    return label;
+  }
+
+  /**
+   * Remove a label added with addLabel().
+   * @param label - The label returned by addLabel()
+   * @returns this for method chaining
+   */
+  removeLabel(label: CSS2DObject) {
+    label.element.remove();
+    label.removeFromParent();
+    return this.requestRender();
+  }
+
+  /**
+   * Add an image-based environment so physically based materials (metal,
+   * glossy plastic, glass) get realistic reflections. Uses three's procedural
+   * RoomEnvironment, prefiltered with PMREM: no image to download.
+   * @param options - intensity of the reflections, and whether the environment
+   *   also shows as the background (blurred by `backgroundBlur`)
+   * @returns this for method chaining
+   */
+  addEnvironment(options: EnvironmentOptions = {}) {
+    const { intensity = 1, background = false, backgroundBlur = 0.4 } = options;
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const room = new RoomEnvironment();
+    this.environmentTarget?.dispose();
+    this.environmentTarget = pmrem.fromScene(room, 0.04);
+    room.dispose();
+    pmrem.dispose();
+
+    this.scene.environment = this.environmentTarget.texture;
+    this.scene.environmentIntensity = intensity;
+    if (background) {
+      this.scene.background = this.environmentTarget.texture;
+      this.scene.backgroundBlurriness = backgroundBlur;
+    }
+    return this.requestRender();
+  }
+
+  /**
+   * Point the camera at an object so it fills the view, keeping the current
+   * viewing direction (or the one given). Works with or without orbit controls.
+   * @param object - The object (or group) to frame
+   * @param options - padding around it, viewing direction, animation
+   * @returns this for method chaining
+   */
+  frameObject(object: THREE.Object3D, options: FrameOptions = {}) {
+    const { padding = 1.15, direction, animate = false, duration = 0.8, minSize = 0 } = options;
+    const box = new THREE.Box3().setFromObject(object);
+    if (box.isEmpty()) return this;
+    // Small objects are framed as if they were at least `minSize` big, to keep some context.
+    if (minSize > 0) {
+      const middle = box.getCenter(new THREE.Vector3());
+      box.expandByPoint(middle.clone().addScalar(minSize / 2));
+      box.expandByPoint(middle.clone().subScalar(minSize / 2));
+    }
+
+    const center = box.getCenter(new THREE.Vector3());
+    const target = this.controls ? this.controls.target : this.initialTargetPos;
+    const dir = (direction ? direction.clone() : this.camera.position.clone().sub(target)).normalize();
+    if (dir.lengthSq() === 0) dir.set(0, 0, 1);
+
+    // The camera's axes when it looks at the centre from `dir`.
+    const up = Math.abs(dir.y) > 0.999 ? new THREE.Vector3(0, 0, -1) : this.camera.up.clone();
+    const right = new THREE.Vector3().crossVectors(up, dir).normalize();
+    const screenUp = new THREE.Vector3().crossVectors(dir, right).normalize();
+    // Half-angles of the view, shrunk by the padding.
+    const tanV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2) / padding;
+    const tanH = tanV * (this.camera.aspect || 1);
+
+    // The closest distance at which every corner of the box is inside the view.
+    let distance = 0;
+    const corner = new THREE.Vector3();
+    for (let i = 0; i < 8; i++) {
+      corner.set(
+        i & 1 ? box.max.x : box.min.x,
+        i & 2 ? box.max.y : box.min.y,
+        i & 4 ? box.max.z : box.min.z
+      ).sub(center);
+      const towardsCamera = corner.dot(dir);
+      distance = Math.max(
+        distance,
+        towardsCamera + Math.abs(corner.dot(right)) / tanH,
+        towardsCamera + Math.abs(corner.dot(screenUp)) / tanV
+      );
+    }
+    const position = center.clone().add(dir.multiplyScalar(distance));
+
+    if (animate) {
+      this.moveCamera(position, center, undefined, duration);
+    } else {
+      this.camera.position.copy(position);
+      if (this.controls) {
+        this.controls.target.copy(center);
+        this.controls.update();
+      } else {
+        this.camera.lookAt(center);
+      }
+    }
+    return this.requestRender();
+  }
+
+  /** Match the canvas and camera to the container's current size. */
+  private handleResize() {
     this.resetSizes();
+    if (!this.cWidth || !this.cHeight) return;
     this.camera.aspect = this.cWidth / this.cHeight;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(this.cWidth, this.cHeight);
-    this.container.appendChild(this.renderer.domElement);
-    this.scene.updateMatrixWorld(true);
-    this.startRenderLoop();
-    return this;
+    this.labelRenderer?.setSize(this.cWidth, this.cHeight);
+    this.requestRender();
+  }
+
+  /** Skip all work while the container is scrolled out of view. */
+  private watchVisibility() {
+    this.visibilityObserver?.disconnect();
+    if (typeof IntersectionObserver === "undefined" || !this.container) return;
+    this.visibilityObserver = new IntersectionObserver((entries) => {
+      this.onScreen = entries.some((entry) => entry.isIntersecting);
+      if (this.onScreen) this.requestRender();
+    });
+    this.visibilityObserver.observe(this.container);
+  }
+
+  /** Follow the container's size: a ResizeObserver where available, else the window. */
+  private watchContainerSize() {
+    this.resizeObserver?.disconnect();
+    window.removeEventListener("resize", this.onWindowResize);
+    if (typeof ResizeObserver !== "undefined" && this.container) {
+      this.resizeObserver = new ResizeObserver(() => this.handleResize());
+      this.resizeObserver.observe(this.container);
+    } else {
+      window.addEventListener("resize", this.onWindowResize);
+    }
   }
 
   /**
@@ -314,8 +734,9 @@ export class SceneCreator {
     }
 
     const keyLight = new THREE.DirectionalLight(key.color ?? 0xfff2dd, key.intensity ?? 2.6);
-    keyLight.position.copy(key.position ?? new THREE.Vector3(8, 16, 10));
+    keyLight.position.copy(key.position ?? (this.sunDirection ? this.sunDirection.clone().multiplyScalar(30) : new THREE.Vector3(8, 16, 10)));
     this.scene.add(keyLight);
+    this.keyLight = keyLight;
 
     if (fill) {
       const fillLight = new THREE.DirectionalLight(fill.color ?? 0x9ec3ff, fill.intensity ?? 0.6);
@@ -389,23 +810,12 @@ export class SceneCreator {
     return this;
   }
 
+  /**
+   * Keep the canvas sized to its container. Called by attachRenderer(); kept
+   * public for backwards compatibility.
+   */
   resizeListener() {
-    this.resetSizes();
-
-    window.addEventListener(
-      "resize",
-      () => {
-        this.resetSizes();
-        const camera = this.camera;
-        const renderer = this.renderer;
-
-        camera.aspect = this.cWidth / this.cHeight;
-        camera.updateProjectionMatrix();
-        renderer.setSize(this.cWidth * 1, this.cHeight * 1);
-        camera.position.x = camera.position.x + 0.001
-      },
-      false
-    );
+    this.watchContainerSize();
   }
 
   stopRenderLoop() {
@@ -425,9 +835,18 @@ export class SceneCreator {
     requestAnimationFrame(this.renderLoop.bind(this));
 
     // Per-frame delta time (seconds), shared by tweens and animation mixers.
+    // Capped, so coming back to a background tab doesn't jump the animations.
     const now = performance.now();
-    const delta = this.lastFrameTime === undefined ? 0 : (now - this.lastFrameTime) / 1000;
+    const delta = this.lastFrameTime === undefined ? 0 : Math.min(0.1, (now - this.lastFrameTime) / 1000);
     this.lastFrameTime = now;
+    if (!this.onScreen) return;
+    this.elapsed += delta;
+    for (const fn of this.frameCallbacks) fn(delta, this.elapsed);
+    if (this.pendingHover && this.pickingEnabled) {
+      const hover = this.pendingHover;
+      this.pendingHover = undefined;
+      this.setHovered(this.pickFromEvent({ clientX: hover.x, clientY: hover.y })?.object ?? null);
+    }
 
     // Advance any active tweens and animation mixers before deciding to draw.
     this.tweens.update();
@@ -454,14 +873,18 @@ export class SceneCreator {
     const camera = this.camera;
 
     if (
+      this.needsRender ||
       camera.position.x !== this.prevCamPos.x ||
       camera.position.y !== this.prevCamPos.y ||
       camera.position.z !== this.prevCamPos.z ||
       this.animating ||
       this.mixers.length ||
       this.physicsWorld ||
+      this.frameCallbacks.size ||
       this.additionalRenderFn) {
+      this.needsRender = false;
       renderer.render(scene, camera);
+      this.labelRenderer?.render(scene, camera);
     }
     this.prevCamPos = this.camera.position.clone();
     if (this.additionalRenderFn) this.additionalRenderFn()
@@ -482,25 +905,43 @@ export class SceneCreator {
    * @param newPosCam - Target camera position
    * @param newPosTarget - Optional target position for orbit controls
    * @param callback - Optional callback on animation complete
+   * @param duration - Animation duration in seconds (default: 3)
    * @returns this for method chaining
    */
-  moveCamera(newPosCam: THREE.Vector3, newPosTarget?: THREE.Vector3, callback?: () => void) {
+  moveCamera(newPosCam: THREE.Vector3, newPosTarget?: THREE.Vector3, callback?: () => void, duration = 3) {
     const camera = this.camera;
 
-    let reEnable: boolean | undefined;
+    // A new flight replaces the one in progress, which would otherwise fight it
+    // for the camera. The controls' state is remembered from before the first one.
+    this.stopCameraFlight();
     if (this.controls) {
-      reEnable = this.controls.enabled;
+      this.controlsEnabledBeforeFlight ??= this.controls.enabled;
       this.controls.enabled = false;
     }
 
-    this.tween(camera.position, { x: newPosCam.x, y: newPosCam.y, z: newPosCam.z }, 3, () => {
-      if (this.controls && typeof reEnable === 'boolean') this.controls.enabled = reEnable;
+    const restore = () => {
+      if (this.controls && this.controlsEnabledBeforeFlight !== undefined) {
+        this.controls.enabled = this.controlsEnabledBeforeFlight;
+      }
+      this.controlsEnabledBeforeFlight = undefined;
+      this.cameraTweens = [];
+    };
+
+    this.cameraTweens.push(this.tween(camera.position, { x: newPosCam.x, y: newPosCam.y, z: newPosCam.z }, duration, () => {
+      restore();
       if (typeof callback === 'function') callback();
-    });
+    }));
     if (newPosTarget && this.controls) {
-      this.tween(this.controls.target, { x: newPosTarget.x, y: newPosTarget.y, z: newPosTarget.z }, 3);
+      this.cameraTweens.push(this.tween(this.controls.target, { x: newPosTarget.x, y: newPosTarget.y, z: newPosTarget.z }, duration));
     }
     return this
+  }
+
+  /** Stop a camera flight started by moveCamera(), leaving the camera where it is. */
+  private stopCameraFlight() {
+    const flying = this.cameraTweens;
+    this.cameraTweens = [];
+    for (const tween of flying) tween.stop();
   }
 
   /**
@@ -749,121 +1190,115 @@ export class SceneCreator {
     return new CANNON.Box(new CANNON.Vec3((size.x * s.x) / 2, (size.y * s.y) / 2, (size.z * s.z) / 2));
   }
 
-  /**   * Enable interactive object picking with mouse events
-   * @param onClickCallback - Callback when object is clicked
-   * @param onContextMenuCallback - Callback when object is right-clicked
+  /**
+   * Enable interactive object picking: hover (mouse), click or tap, and
+   * right-click. Uses pointer events, so mouse, pen and touch behave the same;
+   * a gesture that moves more than `clickDragThreshold` pixels (an orbit or
+   * pan) never counts as a click.
+   * @param onClickCallback - Called with the object clicked or tapped
+   * @param onHoverCallback - Called when the hovered object changes (null when leaving)
+   * @param onContextMenuCallback - Called with the object right-clicked
+   * @param options - `filter` limits what can be picked; `resolve` maps the mesh
+   *   hit to the object to report (for example its parent group)
    * @returns this for method chaining
    */
   enablePicking(
     onClickCallback?: (object: THREE.Object3D) => void,
     onHoverCallback?: (object: THREE.Object3D | null) => void,
-    onContextMenuCallback?: (object: THREE.Object3D) => void
+    onContextMenuCallback?: (object: THREE.Object3D) => void,
+    options: PickingOptions = {}
   ) {
+    this.disablePicking();
     this.pickingEnabled = true;
     this.onObjectClick = onClickCallback;
     this.onObjectHover = onHoverCallback;
     this.onObjectContextMenu = onContextMenuCallback;
-    this.onObjectHover = onHoverCallback;
+    this.pickFilter = options.filter;
+    this.pickResolve = options.resolve;
+    this.pickTargets = options.targets;
 
     if (!this.container) {
       console.warn('Container not set. Picking requires attachRenderer to be called first.');
       return this;
     }
 
-    // Mouse move listener for hover detection
-    this.container.addEventListener('mousemove', (event: MouseEvent) => {
-      const rect = this.renderer.domElement.getBoundingClientRect();
-      this.mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-      this.mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    this.pickingAbort = new AbortController();
+    const listen = { signal: this.pickingAbort.signal };
+    const element = this.renderer.domElement;
 
-      // Perform raycasting
-      this.raycaster.setFromCamera(this.mouse, this.camera);
-      const intersects = this.raycaster.intersectObjects(this.scene.children, true);
+    // Pointers currently pressed: a second finger turns the gesture into a
+    // pinch or a pan, which must never end as a tap.
+    const pressed = new Set<number>();
 
-      if (intersects.length > 0) {
-        const picked = intersects[0].object;
-        if (picked !== this.selectedObject) {
-          this.selectedObject = picked;
-          if (this.onObjectHover) {
-            this.onObjectHover(picked);
-          }
-        }
-      } else {
-        if (this.selectedObject !== null) {
-          this.selectedObject = null;
-          if (this.onObjectHover) {
-            this.onObjectHover(null);
-          }
-        }
+    element.addEventListener('pointermove', (event: PointerEvent) => {
+      if (!this.pointerDragging && event.buttons) {
+        const moved = Math.hypot(event.clientX - this.pointerDownX, event.clientY - this.pointerDownY);
+        if (moved > this.clickDragThreshold) this.pointerDragging = true;
       }
-    });
+      // Hover only makes sense for a mouse or pen that is not dragging. The
+      // hit test runs once per frame, however many events arrive.
+      if (event.pointerType !== 'touch' && !event.buttons) {
+        this.pendingHover = { x: event.clientX, y: event.clientY };
+      }
+    }, listen);
 
-    // Track pointer gesture distance so an orbit/pan drag never fires a click.
-    this.container.addEventListener('pointerdown', (event: PointerEvent) => {
+    element.addEventListener('pointerleave', () => {
+      this.pendingHover = undefined;
+      this.setHovered(null);
+    }, listen);
+
+    element.addEventListener('pointerdown', (event: PointerEvent) => {
+      // The primary pointer starts a new gesture: forget releases that never arrived.
+      if (event.isPrimary) pressed.clear();
+      pressed.add(event.pointerId);
+      if (pressed.size > 1) {
+        this.pointerDragging = true;
+        return;
+      }
       this.pointerDownX = event.clientX;
       this.pointerDownY = event.clientY;
       this.pointerDragging = false;
-    });
-    this.container.addEventListener('pointermove', (event: PointerEvent) => {
-      if (this.pointerDragging) return;
-      const dx = event.clientX - this.pointerDownX;
-      const dy = event.clientY - this.pointerDownY;
-      if (Math.hypot(dx, dy) > this.clickDragThreshold) {
-        this.pointerDragging = true;
-      }
-    });
+    }, listen);
 
-    // Mouse click listener (suppressed when the gesture was a drag)
-    this.container.addEventListener('click', () => {
-      if (this.pointerDragging) return;
-      if (this.selectedObject && this.onObjectClick) {
-        this.onObjectClick(this.selectedObject);
-      }
-    });
+    const release = (event: PointerEvent) => pressed.delete(event.pointerId);
+    element.addEventListener('pointercancel', release, listen);
 
-    // Touch support for mobile devices: pick on touchend only if it was a tap.
-    let touchStartX = 0;
-    let touchStartY = 0;
-    let touchMoved = false;
-    this.container.addEventListener('touchstart', (event: TouchEvent) => {
-      if (event.touches.length === 1) {
-        touchStartX = event.touches[0].clientX;
-        touchStartY = event.touches[0].clientY;
-        touchMoved = false;
-      } else {
-        touchMoved = true; // multi-touch = gesture, never a tap
+    element.addEventListener('pointerup', (event: PointerEvent) => {
+      const wasOnlyPointer = pressed.size <= 1;
+      release(event);
+      if (!wasOnlyPointer || this.pointerDragging || event.button > 0) return;
+      const picked = this.pickFromEvent(event)?.object;
+      if (picked) {
+        if (event.pointerType === 'touch') this.selectedObject = picked;
+        this.onObjectClick?.(picked);
       }
-    });
-    this.container.addEventListener('touchmove', (event: TouchEvent) => {
-      if (touchMoved || event.touches.length !== 1) return;
-      const dx = event.touches[0].clientX - touchStartX;
-      const dy = event.touches[0].clientY - touchStartY;
-      if (Math.hypot(dx, dy) > this.clickDragThreshold) touchMoved = true;
-    });
-    this.container.addEventListener('touchend', (event: TouchEvent) => {
-      if (touchMoved) return;
-      const touch = event.changedTouches[0];
-      if (!touch) return;
-      const rect = this.renderer.domElement.getBoundingClientRect();
-      this.mouse.x = ((touch.clientX - rect.left) / rect.width) * 2 - 1;
-      this.mouse.y = -((touch.clientY - rect.top) / rect.height) * 2 + 1;
+    }, listen);
 
-      this.raycaster.setFromCamera(this.mouse, this.camera);
-      const intersects = this.raycaster.intersectObjects(this.scene.children, true);
-      if (intersects.length > 0 && this.onObjectClick) {
-        this.onObjectClick(intersects[0].object);
-      }
-    });
-
-    // context menu 
-    this.container.addEventListener('contextmenu', (event: MouseEvent) => {
+    element.addEventListener('contextmenu', (event: MouseEvent) => {
+      if (!this.onObjectContextMenu) return;
       event.preventDefault();
-      if (this.selectedObject && this.onObjectContextMenu) {
-        this.onObjectContextMenu(this.selectedObject);
-      }
-    }); 
+      const picked = this.pickFromEvent(event)?.object;
+      if (picked) this.onObjectContextMenu(picked);
+    }, listen);
 
     return this;
+  }
+
+  /** Report a change of the hovered object. */
+  private setHovered(object: THREE.Object3D | null) {
+    if (object === this.selectedObject) return;
+    this.selectedObject = object;
+    this.onObjectHover?.(object);
+  }
+
+  /** Pick at a position on the page (client coordinates). */
+  private pickFromEvent(event: { clientX: number; clientY: number }) {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    return this.pickAt(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1
+    );
   }
 
   /**
@@ -871,11 +1306,46 @@ export class SceneCreator {
    * @returns this for method chaining
    */
   disablePicking() {
+    this.pickingAbort?.abort();
+    this.pickingAbort = undefined;
     this.pickingEnabled = false;
     this.selectedObject = null;
     this.onObjectClick = undefined;
     this.onObjectHover = undefined;
+    this.onObjectContextMenu = undefined;
+    this.pickFilter = undefined;
+    this.pickResolve = undefined;
+    this.pickTargets = undefined;
+    this.pendingHover = undefined;
     return this;
+  }
+
+  /**
+   * Free the GPU memory held by an object and its children: geometries,
+   * materials and their textures. Use it before dropping objects you remove
+   * from the scene; it does not remove them. Textures with `userData.shared`
+   * set are left alone, so they can be cached and reused.
+   * @param object - The object to dispose
+   */
+  static disposeObject(object: THREE.Object3D) {
+    object.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      mesh.geometry?.dispose();
+      const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+      for (const material of materials) {
+        // Textures sit on the material (map, normalMap…) or, for shader
+        // materials, in its uniforms (the water's ripples and reflection).
+        const uniforms = (material as THREE.ShaderMaterial).uniforms ?? {};
+        const values = [...Object.values(material), ...Object.values(uniforms).map((u) => u?.value)];
+        for (const value of values) {
+          // Textures flagged userData.shared are reused elsewhere: keep them.
+          if (!(value instanceof THREE.Texture) || value.userData.shared) continue;
+          if (value.renderTarget) value.renderTarget.dispose();
+          else value.dispose();
+        }
+        material.dispose();
+      }
+    });
   }
 
   /**
@@ -895,12 +1365,15 @@ export class SceneCreator {
   pickAt(mouseX: number, mouseY: number) {
     this.mouse.set(mouseX, mouseY);
     this.raycaster.setFromCamera(this.mouse, this.camera);
-    const intersects = this.raycaster.intersectObjects(this.scene.children, true);
+    const intersects = this.raycaster
+      .intersectObjects(this.pickTargets ?? this.scene.children, true)
+      .filter((hit) => hit.object.visible && (!this.pickFilter || this.pickFilter(hit.object)));
 
     if (intersects.length > 0) {
       const intersection = intersects[0] as any;
+      const object = this.pickResolve ? this.pickResolve(intersection.object) ?? intersection.object : intersection.object;
       return {
-        object: intersection.object,
+        object,
         distance: intersection.distance,
         point: intersection.point,
         normal: intersection.normal || new THREE.Vector3(0, 1, 0),
@@ -921,6 +1394,15 @@ export class SceneCreator {
     this.physicsBodies = [];
     this.physicsWorld = undefined;
     this.animating = 0;
+    this.disablePicking();
+    this.frameCallbacks.clear();
+    this.visibilityObserver?.disconnect();
+    this.labelRenderer?.domElement.remove();
+    this.resizeObserver?.disconnect();
+    window.removeEventListener("resize", this.onWindowResize);
+    this.controls?.dispose();
+    SceneCreator.disposeObject(this.scene);
+    this.environmentTarget?.dispose();
     this.renderer.dispose();
     this.scene.clear();
     if (this.container && this.renderer.domElement.parentNode === this.container) {

@@ -20,6 +20,11 @@ a fluent API.
 - 💾 **Resource cleanup**: Automatic memory management with `dispose()` method
 - 🎯 **Interactive mesh picking**: Click, hover, and right-click detection on 3D objects, with click-vs-drag discrimination on mouse and touch
 - 🧲 **Rigid-body physics**: Optional cannon-es integration: gravity, ground planes, and mesh-linked bodies stepped and synced automatically
+- 🌊 **Sky and water**: A physically based sky that lights the scene, and animated reflective water, with nothing to download
+- ✨ **Realistic reflections**: An image-based environment (studio or sky) for metal, glass and glossy materials
+- 🏷️ **HTML labels**: Anchor any element to a 3D object, for names, hotspots and tooltips
+- 🎥 **Framing**: Fit any object in view, jumping or gliding, at the right distance for its size
+- 🔋 **Battery friendly**: Follows its container's size, renders only when needed, and pauses while scrolled out of view
 
 
 ## Usage
@@ -248,6 +253,80 @@ scene.animateModelPosition(
 scene.animateModelOpacity("Character", 0.5, 2);
 ```
 
+### Sky, Water and Reflections
+
+`addSky()` adds three's physically based sky with the sun where you want it, moves
+the key light to the sun and, by default, lights the scene with the sky, so
+metals and water reflect it. `addWater()` adds an animated, reflective water
+plane; its ripples are generated in code, so there is nothing to download.
+
+```js
+const scene = new SceneCreator(container, 1, new THREE.Vector3(6, 5, 14), undefined, {
+  logarithmicDepthBuffer: true, // precise depth from millimetres to kilometres
+  alpha: false,
+});
+
+scene
+  .addLighting({ fill: false, exposure: 0.55 })
+  .addSky({ elevation: 36, azimuth: 30, environmentIntensity: 0.35 })
+  .addWater({ color: 0x0a5a73, alpha: 0.86, rippleScale: 3.5 }) // alpha < 1: see below the surface
+  .addControls();
+```
+
+The sky is bright: if the scene looks washed out, lower the exposure or
+`environmentIntensity`. For studio scenes without a sky, `addEnvironment()`
+gives the same realistic reflections from three's procedural `RoomEnvironment`.
+
+### Framing Objects
+
+`frameObject()` moves the camera so an object fits the view exactly, from the
+current direction or a given one. Pass `animate` to glide there, and `minSize`
+to keep some context around tiny objects.
+
+```js
+scene.frameObject(hook, {
+  direction: new THREE.Vector3(0.4, 0.1, 1),
+  animate: true,
+  duration: 1.4,
+  minSize: 0.06,
+});
+```
+
+`moveCamera()` takes an optional duration too, and a new move replaces one still
+in progress.
+
+### HTML Labels
+
+`addLabel()` anchors any HTML element to an object: it follows the object on
+screen and can be interactive.
+
+```js
+const tag = document.createElement("button");
+tag.textContent = "Float";
+tag.addEventListener("click", () => scene.frameObject(float, { animate: true }));
+const label = scene.addLabel(float, tag, new THREE.Vector3(0, 0.1, 0));
+
+label.visible = false;     // hide it
+scene.removeLabel(label);  // or remove it
+```
+
+### Per-frame Callbacks
+
+The render loop only draws when something changes. `onFrame()` runs a function
+every frame (and keeps the scene drawing while it's registered); `requestRender()`
+draws one frame after you change something yourself. The loop pauses while the
+container is scrolled out of view.
+
+```js
+const stop = scene.onFrame((delta, elapsed) => {
+  float.position.y = 0.01 * Math.sin(elapsed * 1.7);
+});
+stop(); // unregister
+
+mesh.material.color.set("red");
+scene.requestRender();
+```
+
 ### Interactive Object Picking
 
 Enable interactive object selection with mouse click and hover events:
@@ -302,16 +381,18 @@ if (result) {
 }
 ```
 
-Click and tap events are only fired when the pointer barely moves between
-press and release, so orbiting or panning the camera never triggers a spurious
-click. Tune the sensitivity (in pixels) via `clickDragThreshold` (default `6`):
+Picking uses pointer events, so mouse, pen and touch behave the same. Click and
+tap events are only fired when the pointer barely moves between press and
+release, and never for two-finger gestures, so orbiting, panning or pinching the
+camera never triggers a spurious click. Tune the sensitivity (in pixels) via
+`clickDragThreshold` (default `6`):
 
 ```js
 scene.clickDragThreshold = 10;
 ```
 
 A third callback fires on right-click (context menu) of the hovered object;
-the default browser menu is suppressed while picking is enabled:
+while it is set, the default browser menu is suppressed:
 
 ```js
 scene.enablePicking(
@@ -319,6 +400,18 @@ scene.enablePicking(
   (obj) => console.log("Hovering:", obj?.name ?? "none"),
   (obj) => console.log("Right-clicked:", obj.name) // context menu
 );
+```
+
+A fourth argument narrows what can be picked: `targets` limits the hit test to
+some objects (much faster in big scenes), `filter` skips meshes, and `resolve`
+reports a parent instead of the mesh that was hit:
+
+```js
+scene.enablePicking(onClick, onHover, undefined, {
+  targets: [pieces],
+  filter: (mesh) => !mesh.userData.background,
+  resolve: (mesh) => mesh.parent,
+});
 ```
 
 ### Physics
@@ -363,8 +456,12 @@ call `enablePhysics()` don't load it.
 Always call `dispose()` when done to prevent memory leaks:
 
 ```js
-scene.dispose(); // Stops rendering, clears scene, disposes renderer
+scene.dispose(); // Stops rendering, detaches listeners, frees GPU memory, removes the canvas
 ```
+
+To free objects you remove from a scene that stays, use
+`SceneCreator.disposeObject(object)`. Textures with `userData.shared = true` are
+kept, so a cache can reuse them.
 
 ## API Reference
 
@@ -377,7 +474,8 @@ constructor(
   container?: HTMLElement,
   scale?: number,
   camPos?: THREE.Vector3,
-  targetPos?: THREE.Vector3
+  targetPos?: THREE.Vector3,
+  rendererOptions?: { antialias?: boolean; alpha?: boolean; logarithmicDepthBuffer?: boolean }
 )
 ```
 
@@ -395,11 +493,16 @@ constructor(
 - `addLighting(options?: LightingOptions): this` - Add a configurable lighting rig (hemisphere + key/fill lights, shadows, tone mapping)
 - `applyShadows(cast?: boolean, receive?: boolean): this` - Toggle shadow casting/receiving on all meshes in the scene
 - `addSkybox(url?: string, color?: ColorRepresentation, name?: string): this` - Add skybox
+- `addEnvironment(options?: EnvironmentOptions): this` - Studio environment map for realistic reflections
+- `addSky(options?: SkyOptions): this` - Physically based sky with the sun; lights and reflects the scene
+- `addWater(options?: WaterOptions): this` / `removeWater(): this` - Animated reflective water plane
 - `addControls(overrides?: object): this` - Add orbit controls
 
 **Camera**
 - `moveCamera(position: Vector3, target?: Vector3, callback?: Function): this` - Animate camera
 - `resetCameraPosition(): this` - Reset to initial position
+- `frameObject(object: Object3D, options?: FrameOptions): this` - Fit an object in view, optionally gliding
+- `moveCamera(...)` also takes a `duration` in seconds as its fourth argument
 
 **Animations**
 - `animateModelColor(name: string, color: string|number, duration?: number): this`
@@ -407,10 +510,14 @@ constructor(
 - `animateModelOpacity(name: string, value: number, duration?: number): this`
 
 **Interactive Picking**
-- `enablePicking(onClickCallback?: (obj: Object3D) => void, onHoverCallback?: (obj: Object3D | null) => void, onContextMenuCallback?: (obj: Object3D) => void): this` - Enable object picking with click/hover/right-click events
+- `enablePicking(onClickCallback?, onHoverCallback?, onContextMenuCallback?, options?: PickingOptions): this` - Enable object picking with click/hover/right-click events
 - `disablePicking(): this` - Disable picking
 - `getSelectedObject(): Object3D | null` - Get currently selected/hovered object
 - `pickAt(mouseX: number, mouseY: number): PickingResult | null` - Pick object at normalized mouse coordinates
+
+**Labels**
+- `addLabel(object: Object3D, element: HTMLElement, offset?: Vector3): CSS2DObject` - Anchor an HTML element to an object
+- `removeLabel(label: CSS2DObject): this` - Remove a label
 
 **Physics**
 - `enablePhysics(options?: PhysicsOptions): Promise<this>` - Load cannon-es on demand and create the world (gravity, default friction/restitution). `await` before adding bodies
@@ -423,5 +530,8 @@ constructor(
 - `startRenderLoop(): this` - Start rendering
 - `stopRenderLoop(): this` - Stop rendering
 - `setAdditionalRenderFn(fn: () => void): this` - Add custom render callback
+- `onFrame(fn: (delta, elapsed) => void): () => void` - Run a function every frame; returns its remover
+- `requestRender(): this` - Draw the next frame even if nothing moved
+- `static disposeObject(object: Object3D): void` - Free an object's geometries, materials and textures
 
 

@@ -144,12 +144,16 @@
         <a href="#addLighting"><code>addLighting</code></a>
         <a href="#applyShadows"><code>applyShadows</code></a>
         <a href="#addSkybox"><code>addSkybox</code></a>
+        <a href="#addEnvironment"><code>addEnvironment</code></a>
+        <a href="#addSky"><code>addSky</code></a>
+        <a href="#addWater"><code>addWater</code> / <code>removeWater</code></a>
       </div>
       <div class="group">
         <div class="group-title">Controls &amp; camera</div>
         <a href="#addControls"><code>addControls</code></a>
         <a href="#moveCamera"><code>moveCamera</code></a>
         <a href="#resetCameraPosition"><code>resetCameraPosition</code></a>
+        <a href="#frameObject"><code>frameObject</code></a>
       </div>
       <div class="group">
         <div class="group-title">Animation</div>
@@ -173,11 +177,19 @@
         <a href="#pickAt"><code>pickAt</code></a>
       </div>
       <div class="group">
+        <div class="group-title">Labels</div>
+        <a href="#addLabel"><code>addLabel</code></a>
+        <a href="#removeLabel"><code>removeLabel</code></a>
+      </div>
+      <div class="group">
         <div class="group-title">Rendering</div>
         <a href="#startRenderLoop"><code>startRenderLoop</code> / <code>stop</code></a>
+        <a href="#onFrame"><code>onFrame</code></a>
+        <a href="#requestRender"><code>requestRender</code></a>
         <a href="#setAdditionalRenderFn"><code>setAdditionalRenderFn</code></a>
         <a href="#attachRenderer"><code>attachRenderer</code></a>
         <a href="#dispose"><code>dispose</code></a>
+        <a href="#disposeObject"><code>disposeObject</code></a>
       </div>
       <div class="group">
         <div class="group-title">Reference</div>
@@ -205,14 +217,16 @@
       <section class="api" id="constructor">
         <h2><span class="ico">🏗️</span> Constructor</h2>
         <div class="method">
-          <div class="sig"><span class="kw">new</span> <span class="name">SceneCreator</span>(container?: HTMLElement, scale?: number, camPos?: Vector3, targetPos?: Vector3)</div>
+          <div class="sig"><span class="kw">new</span> <span class="name">SceneCreator</span>(container?: HTMLElement, scale?: number, camPos?: Vector3, targetPos?: Vector3, rendererOptions?: <a href="#t-rendereroptions">RendererOptions</a>)</div>
           <p class="desc">Create a scene. If a container is given, the renderer is attached and the render loop starts immediately.</p>
           <div class="params">
             <div class="row"><div class="pname">container <span class="opt">optional</span><span class="ptype">HTMLElement</span></div><div class="pdesc">Element the canvas is appended to and sized from.</div></div>
             <div class="row"><div class="pname">scale <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Scene scale factor affecting camera distances and clipping. <span class="def">Default: 1</span></div></div>
             <div class="row"><div class="pname">camPos <span class="opt">optional</span><span class="ptype">THREE.Vector3</span></div><div class="pdesc">Initial camera position. <span class="def">Default: (10, 10, 10) × scale</span></div></div>
             <div class="row"><div class="pname">targetPos <span class="opt">optional</span><span class="ptype">THREE.Vector3</span></div><div class="pdesc">Initial look-at target. <span class="def">Default: (0, 0, 0)</span></div></div>
+            <div class="row"><div class="pname">rendererOptions <span class="opt">optional</span><span class="ptype">RendererOptions</span></div><div class="pdesc">Antialiasing, transparent background and logarithmic depth buffer (for scenes mixing millimetres and kilometres).</div></div>
           </div>
+          <div class="note">The canvas follows its container's size (a <code>ResizeObserver</code>), renders at the screen's pixel density (up to 2×), and stops all work while the container is scrolled out of view.</div>
         </div>
       </section>
 
@@ -276,6 +290,26 @@ robot.<span class="t-fn">stop</span>();                          <span class="t-
             <div class="row"><div class="pname">name <span class="opt">optional</span><span class="ptype">string</span></div><div class="pdesc">Name assigned to the skybox object.</div></div>
           </div>
         </div>
+
+        <div class="method" id="addEnvironment">
+          <div class="sig"><span class="name">addEnvironment</span>(options?: <a href="#t-environmentoptions">EnvironmentOptions</a>): <span class="ret">this</span></div>
+          <p class="desc">Light the scene with three's procedural <code>RoomEnvironment</code>, prefiltered with PMREM, so metal, glossy plastic and glass get realistic reflections. Nothing is downloaded. Ideal for studio, product-style scenes.</p>
+        </div>
+
+        <div class="method" id="addSky">
+          <div class="sig"><span class="name">addSky</span>(options?: <a href="#t-skyoptions">SkyOptions</a>): <span class="ret">this</span></div>
+          <p class="desc">Add a physically based sky (three's <code>Sky</code> shader) with the sun at the given elevation and azimuth. The key light from <code>addLighting()</code> moves to the sun, whichever of the two is called first, and by default the sky becomes the environment map, so metals and water reflect it. Calling it again replaces the sky. The dome is exposed as <code>scene.sky</code>, the sun as <code>scene.sunDirection</code>.</p>
+          <pre class="ex"><code>scene.<span class="t-fn">addLighting</span>({ fill: <span class="t-key">false</span> })
+  .<span class="t-fn">addSky</span>({ elevation: <span class="t-num">36</span>, azimuth: <span class="t-num">30</span>, environmentIntensity: <span class="t-num">0.35</span> })
+  .<span class="t-fn">addWater</span>({ alpha: <span class="t-num">0.86</span>, rippleScale: <span class="t-num">3.5</span> });</code></pre>
+          <div class="note">The sky is very bright: lower <code>renderer.toneMappingExposure</code> (about 0.5) or <code>environmentIntensity</code> if the scene looks washed out.</div>
+        </div>
+
+        <div class="method" id="addWater">
+          <div class="sig"><span class="name">addWater</span>(options?: <a href="#t-wateroptions">WaterOptions</a>): <span class="ret">this</span> &nbsp;·&nbsp; <span class="name">removeWater</span>(): <span class="ret">this</span></div>
+          <p class="desc">Add an animated, reflective water surface (three's <code>Water</code> shader) as a horizontal plane. The ripples come from a tileable normal map generated in code, so nothing is downloaded. It reflects the sky and anything above it; with <code>alpha</code> below 1, what lies underneath shows through. The scene draws continuously while there is water. Calling it again replaces the water; <code>removeWater()</code> takes it away and frees its memory. Exposed as <code>scene.water</code>.</p>
+          <div class="note">The water is only visible from above. For underwater views, switch <code>scene.fog</code> and the background when the camera dips below it, from an <a href="#onFrame"><code>onFrame</code></a> callback. Objects on a camera layer other than 0 are left out of its reflection.</div>
+        </div>
       </section>
 
       <!-- CONTROLS & CAMERA -->
@@ -288,18 +322,25 @@ robot.<span class="t-fn">stop</span>();                          <span class="t-
         </div>
 
         <div class="method" id="moveCamera">
-          <div class="sig"><span class="name">moveCamera</span>(position: Vector3, target?: Vector3, callback?: () =&gt; void): <span class="ret">this</span></div>
-          <p class="desc">Animate the camera (and optionally the orbit target) to a new position over ~3 seconds. Controls are disabled during the move and restored when it finishes.</p>
+          <div class="sig"><span class="name">moveCamera</span>(position: Vector3, target?: Vector3, callback?: () =&gt; void, duration?: number): <span class="ret">this</span></div>
+          <p class="desc">Animate the camera (and optionally the orbit target) to a new position. Controls are disabled during the move and restored when it finishes. A new move replaces one still in progress.</p>
           <div class="params">
             <div class="row"><div class="pname">position<span class="ptype">THREE.Vector3</span></div><div class="pdesc">Target camera position.</div></div>
             <div class="row"><div class="pname">target <span class="opt">optional</span><span class="ptype">THREE.Vector3</span></div><div class="pdesc">New orbit target to tween toward.</div></div>
-            <div class="row"><div class="pname">callback <span class="opt">optional</span><span class="ptype">() =&gt; void</span></div><div class="pdesc">Called when the move completes.</div></div>
+            <div class="row"><div class="pname">callback <span class="opt">optional</span><span class="ptype">() =&gt; void</span></div><div class="pdesc">Called when the move completes (not when another move replaces it).</div></div>
+            <div class="row"><div class="pname">duration <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Seconds. <span class="def">Default: 3</span></div></div>
           </div>
         </div>
 
         <div class="method" id="resetCameraPosition">
           <div class="sig"><span class="name">resetCameraPosition</span>(): <span class="ret">this</span></div>
           <p class="desc">Animate the camera back to its initial position and target.</p>
+        </div>
+
+        <div class="method" id="frameObject">
+          <div class="sig"><span class="name">frameObject</span>(object: Object3D, options?: <a href="#t-frameoptions">FrameOptions</a>): <span class="ret">this</span></div>
+          <p class="desc">Move the camera so the object fits the view exactly, looking at its centre from the current direction (or the one given). Jump there, or glide with <code>animate</code>. With <code>minSize</code>, tiny objects keep some of their surroundings in view.</p>
+          <pre class="ex"><code>scene.<span class="t-fn">frameObject</span>(hook, { animate: <span class="t-key">true</span>, duration: <span class="t-num">1.4</span>, padding: <span class="t-num">1.6</span>, minSize: <span class="t-num">0.06</span> });</code></pre>
         </div>
       </section>
 
@@ -387,13 +428,19 @@ scene.<span class="t-fn">addGround</span>();
         <p class="lead">Raycast-based interaction with click-vs-drag discrimination, so orbiting never fires a stray click. Tune the threshold (pixels) via <code>scene.clickDragThreshold</code> (default 6).</p>
 
         <div class="method" id="enablePicking">
-          <div class="sig"><span class="name">enablePicking</span>(onClick?, onHover?, onContextMenu?): <span class="ret">this</span></div>
-          <p class="desc">Enable pointer picking and register callbacks. Hover fires with the object or <code>null</code>; click and right-click fire with the picked object.</p>
+          <div class="sig"><span class="name">enablePicking</span>(onClick?, onHover?, onContextMenu?, options?: <a href="#t-pickingoptions">PickingOptions</a>): <span class="ret">this</span></div>
+          <p class="desc">Enable pointer picking and register callbacks. Uses pointer events, so mouse, pen and touch behave alike: a tap is a click, while a drag or a two-finger gesture never is. Hover (mouse and pen) fires with the object or <code>null</code>, hit-tested at most once per frame; click and right-click fire with the picked object. Calling it again replaces the previous callbacks.</p>
           <div class="params">
             <div class="row"><div class="pname">onClick <span class="opt">optional</span><span class="ptype">(obj: Object3D) =&gt; void</span></div><div class="pdesc">Called on a click (not a drag).</div></div>
             <div class="row"><div class="pname">onHover <span class="opt">optional</span><span class="ptype">(obj: Object3D | null) =&gt; void</span></div><div class="pdesc">Called when the hovered object changes.</div></div>
-            <div class="row"><div class="pname">onContextMenu <span class="opt">optional</span><span class="ptype">(obj: Object3D) =&gt; void</span></div><div class="pdesc">Called on right-click.</div></div>
+            <div class="row"><div class="pname">onContextMenu <span class="opt">optional</span><span class="ptype">(obj: Object3D) =&gt; void</span></div><div class="pdesc">Called on right-click. While set, the browser menu is suppressed.</div></div>
+            <div class="row"><div class="pname">options <span class="opt">optional</span><span class="ptype">PickingOptions</span></div><div class="pdesc">Limit picking to some objects (<code>targets</code>, <code>filter</code>) and report a parent instead of the mesh hit (<code>resolve</code>).</div></div>
           </div>
+          <pre class="ex"><code><span class="t-com">// Pick whole pieces, never the background, testing only the pieces' group.</span>
+scene.<span class="t-fn">enablePicking</span>(onPick, onHover, <span class="t-key">undefined</span>, {
+  targets: [pieces],
+  resolve: (mesh) =&gt; findPiece(mesh),
+});</code></pre>
         </div>
 
         <div class="method" id="disablePicking">
@@ -408,7 +455,7 @@ scene.<span class="t-fn">addGround</span>();
 
         <div class="method" id="pickAt">
           <div class="sig"><span class="name">pickAt</span>(mouseX: number, mouseY: number): <span class="ret"><a href="#t-pickingresult">PickingResult</a> | null</span></div>
-          <p class="desc">Programmatically raycast at normalized device coordinates (each in the range -1 to 1) and return the closest hit.</p>
+          <p class="desc">Programmatically raycast at normalized device coordinates (each in the range -1 to 1) and return the closest visible hit, honouring the picking options.</p>
           <div class="params">
             <div class="row"><div class="pname">mouseX<span class="ptype">number</span></div><div class="pdesc">Normalized X, -1 (left) to 1 (right).</div></div>
             <div class="row"><div class="pname">mouseY<span class="ptype">number</span></div><div class="pdesc">Normalized Y, -1 (bottom) to 1 (top).</div></div>
@@ -416,10 +463,43 @@ scene.<span class="t-fn">addGround</span>();
         </div>
       </section>
 
+      <!-- LABELS -->
+      <section class="api" id="labels">
+        <h2><span class="ico">🏷️</span> Labels</h2>
+        <p class="lead">HTML anchored to 3D objects (three's <code>CSS2DRenderer</code>): names, hotspots, tooltips. They follow their object, are styled with CSS and can be interactive.</p>
+
+        <div class="method" id="addLabel">
+          <div class="sig"><span class="name">addLabel</span>(object: Object3D, element: HTMLElement, offset?: Vector3): <span class="ret">CSS2DObject</span></div>
+          <p class="desc">Show an element at the object's position, plus an optional offset in its local space. The overlay lets clicks through to the canvas, while the element itself receives them. The element is centred on the point: shift it with CSS <code>translate</code>. Hide one with <code>label.visible = false</code>.</p>
+          <pre class="ex"><code><span class="t-key">const</span> tag = document.<span class="t-fn">createElement</span>(<span class="t-str">"button"</span>);
+tag.textContent = <span class="t-str">"Float"</span>;
+tag.<span class="t-fn">addEventListener</span>(<span class="t-str">"click"</span>, () =&gt; scene.<span class="t-fn">frameObject</span>(float, { animate: <span class="t-key">true</span> }));
+<span class="t-key">const</span> label = scene.<span class="t-fn">addLabel</span>(float, tag);</code></pre>
+        </div>
+
+        <div class="method" id="removeLabel">
+          <div class="sig"><span class="name">removeLabel</span>(label: CSS2DObject): <span class="ret">this</span></div>
+          <p class="desc">Remove a label and its element.</p>
+        </div>
+      </section>
+
       <!-- RENDERING -->
       <section class="api" id="rendering">
         <h2><span class="ico">⚡</span> Rendering &amp; lifecycle</h2>
-        <p class="lead">The loop is render-on-demand: a frame is drawn only when the camera moves, a tween/mixer/physics body is active, or an additional render function is set.</p>
+        <p class="lead">The loop is render-on-demand: a frame is drawn only when the camera moves, a tween, mixer or physics body is active, a frame callback or an additional render function is set, or a render was requested. While the container is scrolled out of view the loop does nothing.</p>
+
+        <div class="method" id="onFrame">
+          <div class="sig"><span class="name">onFrame</span>(fn: (delta: number, elapsed: number) =&gt; void): <span class="ret">() =&gt; void</span></div>
+          <p class="desc">Run a function every frame, before drawing, with the seconds since the last frame (at most 0.1) and since the scene started. While any callback is registered the scene draws continuously. Returns a function that unregisters it.</p>
+          <pre class="ex"><code><span class="t-key">const</span> stop = scene.<span class="t-fn">onFrame</span>((delta, t) =&gt; {
+  float.position.y = <span class="t-num">0.01</span> * Math.<span class="t-fn">sin</span>(t * <span class="t-num">1.7</span>); <span class="t-com">// bob on the waves</span>
+});</code></pre>
+        </div>
+
+        <div class="method" id="requestRender">
+          <div class="sig"><span class="name">requestRender</span>(): <span class="ret">this</span></div>
+          <p class="desc">Draw the next frame even if nothing moved. Call it after adding, removing or changing objects yourself.</p>
+        </div>
 
         <div class="method" id="startRenderLoop">
           <div class="sig"><span class="name">startRenderLoop</span>(): <span class="ret">this</span> &nbsp;·&nbsp; <span class="name">stopRenderLoop</span>(): <span class="ret">this</span></div>
@@ -438,7 +518,12 @@ scene.<span class="t-fn">addGround</span>();
 
         <div class="method" id="dispose">
           <div class="sig"><span class="name">dispose</span>(): <span class="ret">void</span></div>
-          <p class="desc">Stop rendering, clear tweens, mixers and physics, dispose the renderer and remove the canvas. Call it when you are done to avoid leaks.</p>
+          <p class="desc">Stop rendering, detach every listener and observer, clear tweens, mixers, physics and labels, free geometries, materials and textures, dispose the renderer and remove the canvas. Call it when you are done to avoid leaks.</p>
+        </div>
+
+        <div class="method" id="disposeObject">
+          <div class="sig"><span class="kw">static</span> <span class="name">disposeObject</span>(object: Object3D): <span class="ret">void</span></div>
+          <p class="desc">Free the GPU memory of an object and its children: geometries, materials, their textures (shader uniforms included) and render targets. It does not remove the object. Textures with <code>userData.shared = true</code> are kept, so caches can reuse them.</p>
         </div>
       </section>
 
@@ -449,9 +534,13 @@ scene.<span class="t-fn">addGround</span>();
         <div class="params">
           <div class="row"><div class="pname">scene<span class="ptype">THREE.Scene</span></div><div class="pdesc">The scene graph. Add your own objects with <code>scene.scene.add(...)</code>.</div></div>
           <div class="row"><div class="pname">camera<span class="ptype">THREE.PerspectiveCamera</span></div><div class="pdesc">The active camera.</div></div>
-          <div class="row"><div class="pname">renderer<span class="ptype">THREE.WebGLRenderer</span></div><div class="pdesc">The WebGL renderer (antialiased, alpha enabled).</div></div>
+          <div class="row"><div class="pname">renderer<span class="ptype">THREE.WebGLRenderer</span></div><div class="pdesc">The WebGL renderer (antialiased and transparent unless <code>rendererOptions</code> say otherwise).</div></div>
           <div class="row"><div class="pname">controls<span class="ptype">OrbitControls | undefined</span></div><div class="pdesc">Present after <code>addControls()</code>.</div></div>
           <div class="row"><div class="pname">physicsWorld<span class="ptype">CANNON.World | undefined</span></div><div class="pdesc">Present after <code>enablePhysics()</code>.</div></div>
+          <div class="row"><div class="pname">keyLight<span class="ptype">THREE.DirectionalLight | undefined</span></div><div class="pdesc">The key light, after <code>addLighting()</code>.</div></div>
+          <div class="row"><div class="pname">sky<span class="ptype">Sky | undefined</span></div><div class="pdesc">The sky dome, after <code>addSky()</code>.</div></div>
+          <div class="row"><div class="pname">sunDirection<span class="ptype">THREE.Vector3 | undefined</span></div><div class="pdesc">Unit vector towards the sun, after <code>addSky()</code>.</div></div>
+          <div class="row"><div class="pname">water<span class="ptype">Water | undefined</span></div><div class="pdesc">The water surface, after <code>addWater()</code>.</div></div>
           <div class="row"><div class="pname">clickDragThreshold<span class="ptype">number</span></div><div class="pdesc">Click-vs-drag pixel threshold. <span class="def">Default: 6</span></div></div>
           <div class="row"><div class="pname">scale<span class="ptype">number</span></div><div class="pdesc">Scene scale factor. <span class="def">Default: 1</span></div></div>
         </div>
@@ -537,6 +626,74 @@ scene.<span class="t-fn">addGround</span>();
             <div class="row"><div class="pname">shape<span class="ptype">"box" | "sphere"</span></div><div class="pdesc">Collision shape from the mesh. <span class="def">Default: "box"</span></div></div>
             <div class="row"><div class="pname">linearDamping<span class="ptype">number</span></div><div class="pdesc">Linear damping. <span class="def">Default: 0.01</span></div></div>
             <div class="row"><div class="pname">angularDamping<span class="ptype">number</span></div><div class="pdesc">Angular damping. <span class="def">Default: 0.01</span></div></div>
+          </div>
+        </div>
+
+        <div class="method" id="t-rendereroptions">
+          <div class="sig"><span class="kw">interface</span> <span class="name">RendererOptions</span></div>
+          <div class="params">
+            <div class="row"><div class="pname">antialias <span class="opt">optional</span><span class="ptype">boolean</span></div><div class="pdesc">Antialiasing. <span class="def">Default: true</span></div></div>
+            <div class="row"><div class="pname">alpha <span class="opt">optional</span><span class="ptype">boolean</span></div><div class="pdesc">Transparent canvas background. <span class="def">Default: true</span></div></div>
+            <div class="row"><div class="pname">logarithmicDepthBuffer <span class="opt">optional</span><span class="ptype">boolean</span></div><div class="pdesc">Precise depth across huge ranges (a 1 cm hook in a 2 km sea). <span class="def">Default: false</span></div></div>
+          </div>
+        </div>
+
+        <div class="method" id="t-environmentoptions">
+          <div class="sig"><span class="kw">interface</span> <span class="name">EnvironmentOptions</span></div>
+          <div class="params">
+            <div class="row"><div class="pname">intensity <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Strength of the lighting and reflections. <span class="def">Default: 1</span></div></div>
+            <div class="row"><div class="pname">background <span class="opt">optional</span><span class="ptype">boolean</span></div><div class="pdesc">Also show the environment as the background. <span class="def">Default: false</span></div></div>
+            <div class="row"><div class="pname">backgroundBlur <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Background blur, 0 to 1. <span class="def">Default: 0.4</span></div></div>
+          </div>
+        </div>
+
+        <div class="method" id="t-skyoptions">
+          <div class="sig"><span class="kw">interface</span> <span class="name">SkyOptions</span></div>
+          <div class="params">
+            <div class="row"><div class="pname">elevation <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Sun height above the horizon, in degrees. <span class="def">Default: 35</span></div></div>
+            <div class="row"><div class="pname">azimuth <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Sun direction around the vertical axis, in degrees. <span class="def">Default: 160</span></div></div>
+            <div class="row"><div class="pname">turbidity <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Haze. <span class="def">Default: 4</span></div></div>
+            <div class="row"><div class="pname">rayleigh <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Rayleigh scattering: the blue of the sky. <span class="def">Default: 1.2</span></div></div>
+            <div class="row"><div class="pname">mieCoefficient <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Glow around the sun. <span class="def">Default: 0.004</span></div></div>
+            <div class="row"><div class="pname">mieDirectionalG <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Directionality of that glow. <span class="def">Default: 0.8</span></div></div>
+            <div class="row"><div class="pname">environment <span class="opt">optional</span><span class="ptype">boolean</span></div><div class="pdesc">Light and reflect the scene with the sky. <span class="def">Default: true</span></div></div>
+            <div class="row"><div class="pname">environmentIntensity <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Strength of that lighting. <span class="def">Default: 1</span></div></div>
+            <div class="row"><div class="pname">size <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Size of the sky box; keep it inside the camera far plane. <span class="def">Default: 4000</span></div></div>
+          </div>
+        </div>
+
+        <div class="method" id="t-wateroptions">
+          <div class="sig"><span class="kw">interface</span> <span class="name">WaterOptions</span></div>
+          <div class="params">
+            <div class="row"><div class="pname">size <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Side of the square plane. <span class="def">Default: 2000</span></div></div>
+            <div class="row"><div class="pname">height <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Height of the surface. <span class="def">Default: 0</span></div></div>
+            <div class="row"><div class="pname">color <span class="opt">optional</span><span class="ptype">ColorRepresentation</span></div><div class="pdesc">Water colour. <span class="def">Default: 0x0d5873</span></div></div>
+            <div class="row"><div class="pname">sunColor <span class="opt">optional</span><span class="ptype">ColorRepresentation</span></div><div class="pdesc">Colour of the sun glints. <span class="def">Default: white</span></div></div>
+            <div class="row"><div class="pname">distortion <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Strength of the reflection distortion. <span class="def">Default: 2.5</span></div></div>
+            <div class="row"><div class="pname">alpha <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Opacity; below 1 the water shows what is underneath. <span class="def">Default: 1</span></div></div>
+            <div class="row"><div class="pname">speed <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Speed of the ripples. <span class="def">Default: 0.6</span></div></div>
+            <div class="row"><div class="pname">rippleScale <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Ripple density: larger values give smaller ripples. <span class="def">Default: 1</span></div></div>
+            <div class="row"><div class="pname">textureSize <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Resolution of the reflection. <span class="def">Default: 512</span></div></div>
+          </div>
+        </div>
+
+        <div class="method" id="t-frameoptions">
+          <div class="sig"><span class="kw">interface</span> <span class="name">FrameOptions</span></div>
+          <div class="params">
+            <div class="row"><div class="pname">padding <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Extra room around the object, as a factor. <span class="def">Default: 1.15</span></div></div>
+            <div class="row"><div class="pname">direction <span class="opt">optional</span><span class="ptype">THREE.Vector3</span></div><div class="pdesc">Direction from the object to the camera. <span class="def">Default: the current one</span></div></div>
+            <div class="row"><div class="pname">animate <span class="opt">optional</span><span class="ptype">boolean</span></div><div class="pdesc">Glide there instead of jumping. <span class="def">Default: false</span></div></div>
+            <div class="row"><div class="pname">duration <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Glide duration in seconds. <span class="def">Default: 0.8</span></div></div>
+            <div class="row"><div class="pname">minSize <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Frame small objects as if they were at least this big. <span class="def">Default: 0</span></div></div>
+          </div>
+        </div>
+
+        <div class="method" id="t-pickingoptions">
+          <div class="sig"><span class="kw">interface</span> <span class="name">PickingOptions</span></div>
+          <div class="params">
+            <div class="row"><div class="pname">targets <span class="opt">optional</span><span class="ptype">Object3D[]</span></div><div class="pdesc">Only hit-test these objects and their children. Much faster in big scenes. <span class="def">Default: the whole scene</span></div></div>
+            <div class="row"><div class="pname">filter <span class="opt">optional</span><span class="ptype">(object: Object3D) =&gt; boolean</span></div><div class="pdesc">Only meshes for which this returns true can be picked.</div></div>
+            <div class="row"><div class="pname">resolve <span class="opt">optional</span><span class="ptype">(object: Object3D) =&gt; Object3D | null</span></div><div class="pdesc">Map the mesh hit to the object to report (e.g. its parent group).</div></div>
           </div>
         </div>
 

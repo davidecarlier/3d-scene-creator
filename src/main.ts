@@ -11,5 +11,11 @@ export type {
   PlayAnimationOptions,
   AnimatedModel,
   PhysicsOptions,
-  PhysicsBodyOptions
+  PhysicsBodyOptions,
+  EnvironmentOptions,
+  FrameOptions,
+  PickingOptions,
+  RendererOptions,
+  SkyOptions,
+  WaterOptions
 } from "./types";

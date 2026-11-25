@@ -32,7 +32,11 @@ module.exports = defineConfig({
           three: 'THREE',
           'cannon-es': 'CANNON',
           'three/examples/jsm/controls/OrbitControls.js': 'OrbitControls',
-          'three/examples/jsm/loaders/GLTFLoader.js': 'GLTFLoader'
+          'three/examples/jsm/loaders/GLTFLoader.js': 'GLTFLoader',
+          'three/examples/jsm/environments/RoomEnvironment.js': 'RoomEnvironment',
+          'three/examples/jsm/objects/Sky.js': 'Sky',
+          'three/examples/jsm/objects/Water.js': 'Water',
+          'three/examples/jsm/renderers/CSS2DRenderer.js': 'CSS2DRenderer'
         }
       }
     }

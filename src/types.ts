@@ -175,3 +175,103 @@ export interface MouseNormalized {
   x: number;
   y: number;
 }
+
+/**
+ * Options for {@link SceneCreator.addEnvironment}.
+ */
+export interface EnvironmentOptions {
+  /** Strength of the image-based lighting and reflections (default: 1). */
+  intensity?: number;
+  /** Also show the environment as the scene background (default: false). */
+  background?: boolean;
+  /** Blur of the background when shown, 0 to 1 (default: 0.4). */
+  backgroundBlur?: number;
+}
+
+/**
+ * Options for {@link SceneCreator.frameObject}.
+ */
+export interface FrameOptions {
+  /** Extra room around the object, as a factor (default: 1.15). */
+  padding?: number;
+  /** Direction from the object to the camera (default: the current one). */
+  direction?: THREE.Vector3;
+  /** Glide the camera there instead of jumping (default: false). */
+  animate?: boolean;
+  /** Glide duration in seconds (default: 0.8). */
+  duration?: number;
+  /** Frame small objects as if they were at least this big (default: 0). */
+  minSize?: number;
+}
+
+/**
+ * Options for {@link SceneCreator.enablePicking}.
+ */
+export interface PickingOptions {
+  /** Only objects for which this returns true can be picked. */
+  filter?: (object: THREE.Object3D) => boolean;
+  /** Map the mesh that was hit to the object to report (e.g. its parent group). */
+  resolve?: (object: THREE.Object3D) => THREE.Object3D | null | undefined;
+  /** Only hit-test these objects and their children (default: the whole scene). Faster in big scenes. */
+  targets?: THREE.Object3D[];
+}
+
+/**
+ * WebGL renderer options for the {@link SceneCreator} constructor.
+ */
+export interface RendererOptions {
+  /** Antialiasing (default: true). */
+  antialias?: boolean;
+  /** Transparent canvas background (default: true). */
+  alpha?: boolean;
+  /** Logarithmic depth buffer, for scenes mixing tiny and huge sizes (default: false). */
+  logarithmicDepthBuffer?: boolean;
+}
+
+/**
+ * Options for {@link SceneCreator.addSky}.
+ */
+export interface SkyOptions {
+  /** Sun height above the horizon, in degrees (default: 35). */
+  elevation?: number;
+  /** Sun direction around the vertical axis, in degrees (default: 160). */
+  azimuth?: number;
+  /** Haze (default: 4). */
+  turbidity?: number;
+  /** Rayleigh scattering, the blue of the sky (default: 1.2). */
+  rayleigh?: number;
+  /** Mie scattering coefficient, the glow around the sun (default: 0.004). */
+  mieCoefficient?: number;
+  /** Mie directionality (default: 0.8). */
+  mieDirectionalG?: number;
+  /** Light and reflect the scene with the sky (default: true). */
+  environment?: boolean;
+  /** Strength of that lighting (default: 1). */
+  environmentIntensity?: number;
+  /** Size of the sky box; keep it inside the camera's far plane (default: 4000). */
+  size?: number;
+}
+
+/**
+ * Options for {@link SceneCreator.addWater}.
+ */
+export interface WaterOptions {
+  /** Side of the square water plane (default: 2000). */
+  size?: number;
+  /** Height of the surface (default: 0). */
+  height?: number;
+  /** Colour of the water (default: 0x0d5873). */
+  color?: THREE.ColorRepresentation;
+  /** Colour of the sun's glints (default: white). */
+  sunColor?: THREE.ColorRepresentation;
+  /** Strength of the reflection distortion (default: 2.5). */
+  distortion?: number;
+  /** Opacity; below 1 the water shows what is underneath (default: 1). */
+  alpha?: number;
+  /** Speed of the ripples (default: 0.6). */
+  speed?: number;
+  /** Ripple density: larger values give smaller ripples (default: 1). */
+  rippleScale?: number;
+  /** Resolution of the reflection (default: 512). */
+  textureSize?: number;
+}
