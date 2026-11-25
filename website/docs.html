@@ -210,7 +210,7 @@
   .<span class="t-fn">addLighting</span>()
   .<span class="t-fn">addControls</span>()
   .<span class="t-fn">addSkybox</span>(<span class="t-str">"/panorama.jpg"</span>);</code></pre>
-        <div class="note"><code>three</code> is a peer dependency (install it yourself). <code>cannon-es</code> (MIT) powers the physics API and is imported on demand, so bundlers code-split it: apps that never call <code>enablePhysics()</code> don't load it.</div>
+        <div class="note"><code>three</code> is a peer dependency (install it yourself). <code>cannon-es</code> (MIT) powers the physics API and is imported on demand, so bundlers code-split it: apps that never call <code>enablePhysics()</code> don't load it. The sky and water shaders are imported on demand too, by <code>addSky()</code> and <code>addWater()</code>.</div>
       </div>
 
       <!-- CONSTRUCTOR -->
@@ -297,17 +297,20 @@ robot.<span class="t-fn">stop</span>();                          <span class="t-
         </div>
 
         <div class="method" id="addSky">
-          <div class="sig"><span class="name">addSky</span>(options?: <a href="#t-skyoptions">SkyOptions</a>): <span class="ret">this</span></div>
-          <p class="desc">Add a physically based sky (three's <code>Sky</code> shader) with the sun at the given elevation and azimuth. The key light from <code>addLighting()</code> moves to the sun, whichever of the two is called first, and by default the sky becomes the environment map, so metals and water reflect it. Calling it again replaces the sky. The dome is exposed as <code>scene.sky</code>, the sun as <code>scene.sunDirection</code>.</p>
-          <pre class="ex"><code>scene.<span class="t-fn">addLighting</span>({ fill: <span class="t-key">false</span> })
-  .<span class="t-fn">addSky</span>({ elevation: <span class="t-num">36</span>, azimuth: <span class="t-num">30</span>, environmentIntensity: <span class="t-num">0.35</span> })
-  .<span class="t-fn">addWater</span>({ alpha: <span class="t-num">0.86</span>, rippleScale: <span class="t-num">3.5</span> });</code></pre>
-          <div class="note">The sky is very bright: lower <code>renderer.toneMappingExposure</code> (about 0.5) or <code>environmentIntensity</code> if the scene looks washed out.</div>
+          <div class="sig"><span class="name">addSky</span>(options?: <a href="#t-skyoptions">SkyOptions</a>): <span class="ret">Promise&lt;this&gt;</span></div>
+          <p class="desc">Add a physically based sky (three's <code>Sky</code> shader) with the sun at the given elevation and azimuth. The key light from <code>addLighting()</code> and the water move to the sun, whichever is called first, and by default the sky becomes the environment map, so metals and water reflect it. Calling it again replaces the sky. The dome is exposed as <code>scene.sky</code>, the sun as <code>scene.sunDirection</code>.</p>
+          <p class="desc">The shader is imported on demand, so this is <code>async</code>: the sun direction is set straight away, the sky appears when the promise resolves.</p>
+          <pre class="ex"><code>scene.<span class="t-fn">addLighting</span>({ fill: <span class="t-key">false</span> }).<span class="t-fn">addControls</span>();
+<span class="t-key">await</span> Promise.<span class="t-fn">all</span>([
+  scene.<span class="t-fn">addSky</span>({ elevation: <span class="t-num">36</span>, azimuth: <span class="t-num">30</span>, environmentIntensity: <span class="t-num">0.35</span> }),
+  scene.<span class="t-fn">addWater</span>({ alpha: <span class="t-num">0.86</span>, rippleScale: <span class="t-num">3.5</span> }),
+]);</code></pre>
+          <div class="note">The sky is far brighter than a studio light: it turns on tone mapping if it's off and lowers the exposure to 0.5, unless you chose one yourself (its <code>exposure</code> option, or <code>addLighting({ exposure })</code>). If the scene still looks washed out, lower <code>environmentIntensity</code>.</div>
         </div>
 
         <div class="method" id="addWater">
-          <div class="sig"><span class="name">addWater</span>(options?: <a href="#t-wateroptions">WaterOptions</a>): <span class="ret">this</span> &nbsp;·&nbsp; <span class="name">removeWater</span>(): <span class="ret">this</span></div>
-          <p class="desc">Add an animated, reflective water surface (three's <code>Water</code> shader) as a horizontal plane. The ripples come from a tileable normal map generated in code, so nothing is downloaded. It reflects the sky and anything above it; with <code>alpha</code> below 1, what lies underneath shows through. The scene draws continuously while there is water. Calling it again replaces the water; <code>removeWater()</code> takes it away and frees its memory. Exposed as <code>scene.water</code>.</p>
+          <div class="sig"><span class="name">addWater</span>(options?: <a href="#t-wateroptions">WaterOptions</a>): <span class="ret">Promise&lt;this&gt;</span> &nbsp;·&nbsp; <span class="name">removeWater</span>(): <span class="ret">this</span></div>
+          <p class="desc">Add an animated, reflective water surface (three's <code>Water</code> shader) as a horizontal plane. The ripples come from a tileable normal map generated in code, so nothing is downloaded. It reflects the sky and anything above it; with <code>alpha</code> below 1, what lies underneath shows through. The shader is imported on demand, so this is <code>async</code>. The scene draws continuously while there is water. Calling it again replaces the water; <code>removeWater()</code> takes it away and frees its memory. Exposed as <code>scene.water</code>.</p>
           <div class="note">The water is only visible from above. For underwater views, switch <code>scene.fog</code> and the background when the camera dips below it, from an <a href="#onFrame"><code>onFrame</code></a> callback. Objects on a camera layer other than 0 are left out of its reflection.</div>
         </div>
       </section>
@@ -659,6 +662,7 @@ tag.<span class="t-fn">addEventListener</span>(<span class="t-str">"click"</span
             <div class="row"><div class="pname">environment <span class="opt">optional</span><span class="ptype">boolean</span></div><div class="pdesc">Light and reflect the scene with the sky. <span class="def">Default: true</span></div></div>
             <div class="row"><div class="pname">environmentIntensity <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Strength of that lighting. <span class="def">Default: 1</span></div></div>
             <div class="row"><div class="pname">size <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Size of the sky box; keep it inside the camera far plane. <span class="def">Default: 4000</span></div></div>
+            <div class="row"><div class="pname">exposure <span class="opt">optional</span><span class="ptype">number</span></div><div class="pdesc">Tone mapping exposure. Kept as is if one was already chosen explicitly. <span class="def">Default: 0.5</span></div></div>
           </div>
         </div>
 

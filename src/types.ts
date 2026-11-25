@@ -250,6 +250,11 @@ export interface SkyOptions {
   environmentIntensity?: number;
   /** Size of the sky box; keep it inside the camera's far plane (default: 4000). */
   size?: number;
+  /**
+   * Tone mapping exposure. Default: 0.5, unless an exposure was already chosen
+   * explicitly (e.g. in addLighting()), which is then kept.
+   */
+  exposure?: number;
 }
 
 /**

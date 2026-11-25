@@ -7,8 +7,10 @@ import type * as CANNON from "cannon-es";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { Sky } from "three/examples/jsm/objects/Sky.js";
-import { Water } from "three/examples/jsm/objects/Water.js";
+// Type-only: the sky and water modules are loaded on demand by addSky() and
+// addWater(), so scenes that don't use them don't bundle them.
+import type { Sky } from "three/examples/jsm/objects/Sky.js";
+import type { Water } from "three/examples/jsm/objects/Water.js";
 import { CSS2DRenderer, CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import type {
   LightingOptions,
@@ -116,6 +118,10 @@ export class SceneCreator {
   /** The animated water surface created by addWater(). */
   water?: Water;
   private stopWaterAnimation?: () => void;
+  // Who chose the tone mapping exposure: an explicit option, or addSky()'s default.
+  private exposureSource?: "user" | "sky";
+  // Set by dispose(), so features still loading don't add themselves afterwards.
+  private disposed: boolean = false;
 
   /**
    * Initialize a 3D scene with Three.js and tween.js
@@ -368,11 +374,15 @@ export class SceneCreator {
    * Add a physically based sky (three's Sky shader) with the sun at the given
    * elevation and azimuth. The key light from addLighting() is moved to the
    * sun, and by default the sky also becomes the environment map, so metals
-   * and water reflect it.
-   * @param options - Sun position, haze and whether to light the scene with it
-   * @returns this for method chaining
+   * and water reflect it. The sky is very bright, so unless an exposure was
+   * chosen (here or in addLighting()) it sets one that suits it.
+   *
+   * The sky shader is loaded on demand, so this is async: the sun direction is
+   * set straight away, the sky appears when the promise resolves.
+   * @param options - Sun position, haze, exposure and whether to light the scene with it
+   * @returns Promise resolving to this (for chaining)
    */
-  addSky(options: SkyOptions = {}) {
+  async addSky(options: SkyOptions = {}): Promise<this> {
     const {
       elevation = 35,
       azimuth = 160,
@@ -383,7 +393,33 @@ export class SceneCreator {
       environment = true,
       environmentIntensity = 1,
       size = 4000,
+      exposure,
     } = options;
+
+    // The sun is known right away: lights and water added meanwhile follow it.
+    const sun = new THREE.Vector3().setFromSphericalCoords(
+      1,
+      THREE.MathUtils.degToRad(90 - elevation),
+      THREE.MathUtils.degToRad(azimuth)
+    );
+    this.sunDirection = sun;
+    this.keyLight?.position.copy(sun).multiplyScalar(30);
+    this.water?.material.uniforms.sunDirection.value.copy(sun);
+
+    // The sky is HDR: it needs tone mapping, and a lower exposure than a studio scene.
+    if (this.renderer.toneMapping === THREE.NoToneMapping) {
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    }
+    if (exposure !== undefined) {
+      this.renderer.toneMappingExposure = exposure;
+      this.exposureSource = "user";
+    } else if (this.exposureSource !== "user") {
+      this.renderer.toneMappingExposure = 0.5;
+      this.exposureSource = "sky";
+    }
+
+    const { Sky } = await import("three/examples/jsm/objects/Sky.js");
+    if (this.disposed) return this;
 
     if (this.sky) {
       this.sky.removeFromParent();
@@ -396,18 +432,7 @@ export class SceneCreator {
     uniforms.rayleigh.value = rayleigh;
     uniforms.mieCoefficient.value = mieCoefficient;
     uniforms.mieDirectionalG.value = mieDirectionalG;
-
-    const sun = new THREE.Vector3().setFromSphericalCoords(
-      1,
-      THREE.MathUtils.degToRad(90 - elevation),
-      THREE.MathUtils.degToRad(azimuth)
-    );
     uniforms.sunPosition.value.copy(sun);
-    this.sunDirection = sun;
-
-    if (this.keyLight) {
-      this.keyLight.position.copy(sun).multiplyScalar(30);
-    }
 
     if (environment) {
       // Prefilter a copy of the sky (alone in its own scene) into an environment map.
@@ -435,11 +460,14 @@ export class SceneCreator {
    * Add an animated, reflective water surface (three's Water shader) as a
    * horizontal plane. Its ripples come from a normal map generated in code, so
    * nothing is downloaded. Reflects the sky and anything above it; with `alpha`
-   * below 1 what lies underneath shows through.
+   * below 1 what lies underneath shows through. It follows the sun of
+   * addSky(), whichever of the two is called first.
+   *
+   * The water shader is loaded on demand, so this is async.
    * @param options - Size, height, colours, ripple strength and speed
-   * @returns this for method chaining
+   * @returns Promise resolving to this (for chaining)
    */
-  addWater(options: WaterOptions = {}) {
+  async addWater(options: WaterOptions = {}): Promise<this> {
     const {
       size = 2000,
       height = 0,
@@ -451,6 +479,9 @@ export class SceneCreator {
       rippleScale = 1,
       textureSize = 512,
     } = options;
+
+    const { Water } = await import("three/examples/jsm/objects/Water.js");
+    if (this.disposed) return this;
 
     this.removeWater();
     const normals = SceneCreator.waterNormals();
@@ -762,7 +793,13 @@ export class SceneCreator {
 
     if (toneMapping) {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      this.renderer.toneMappingExposure = exposure;
+      // An explicit exposure always wins; the default doesn't override the sky's.
+      if (options.exposure !== undefined) {
+        this.renderer.toneMappingExposure = exposure;
+        this.exposureSource = "user";
+      } else if (this.exposureSource !== "sky") {
+        this.renderer.toneMappingExposure = exposure;
+      }
     }
 
     return this;
@@ -1387,6 +1424,7 @@ export class SceneCreator {
    * Call this when you're done with the scene to prevent memory leaks
    */
   dispose() {
+    this.disposed = true;
     this.stopRenderLoop();
     this.tweens.removeAll();
     this.mixers.forEach((m) => m.stopAllAction());

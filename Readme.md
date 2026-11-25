@@ -258,7 +258,12 @@ scene.animateModelOpacity("Character", 0.5, 2);
 `addSky()` adds three's physically based sky with the sun where you want it, moves
 the key light to the sun and, by default, lights the scene with the sky, so
 metals and water reflect it. `addWater()` adds an animated, reflective water
-plane; its ripples are generated in code, so there is nothing to download.
+plane that follows the same sun; its ripples are generated in code, so there is
+nothing to download.
+
+Both are `async`: like the physics, their shaders are imported on demand, so
+apps that never call them don't bundle them. `await` them (in any order, or
+together) before relying on `scene.sky` or `scene.water`.
 
 ```js
 const scene = new SceneCreator(container, 1, new THREE.Vector3(6, 5, 14), undefined, {
@@ -266,14 +271,16 @@ const scene = new SceneCreator(container, 1, new THREE.Vector3(6, 5, 14), undefi
   alpha: false,
 });
 
-scene
-  .addLighting({ fill: false, exposure: 0.55 })
-  .addSky({ elevation: 36, azimuth: 30, environmentIntensity: 0.35 })
-  .addWater({ color: 0x0a5a73, alpha: 0.86, rippleScale: 3.5 }) // alpha < 1: see below the surface
-  .addControls();
+scene.addLighting({ fill: false }).addControls();
+await Promise.all([
+  scene.addSky({ elevation: 36, azimuth: 30, environmentIntensity: 0.35 }),
+  scene.addWater({ color: 0x0a5a73, alpha: 0.86, rippleScale: 3.5 }), // alpha < 1: see below the surface
+]);
 ```
 
-The sky is bright: if the scene looks washed out, lower the exposure or
+The sky is far brighter than a studio light, so `addSky()` lowers the tone
+mapping exposure to 0.5, unless you chose one yourself (its `exposure` option,
+or `addLighting({ exposure })`). If the scene still looks washed out, lower
 `environmentIntensity`. For studio scenes without a sky, `addEnvironment()`
 gives the same realistic reflections from three's procedural `RoomEnvironment`.
 
@@ -494,8 +501,8 @@ constructor(
 - `applyShadows(cast?: boolean, receive?: boolean): this` - Toggle shadow casting/receiving on all meshes in the scene
 - `addSkybox(url?: string, color?: ColorRepresentation, name?: string): this` - Add skybox
 - `addEnvironment(options?: EnvironmentOptions): this` - Studio environment map for realistic reflections
-- `addSky(options?: SkyOptions): this` - Physically based sky with the sun; lights and reflects the scene
-- `addWater(options?: WaterOptions): this` / `removeWater(): this` - Animated reflective water plane
+- `addSky(options?: SkyOptions): Promise<this>` - Physically based sky with the sun; lights and reflects the scene, sets a suitable exposure (loaded on demand)
+- `addWater(options?: WaterOptions): Promise<this>` / `removeWater(): this` - Animated reflective water plane (loaded on demand)
 - `addControls(overrides?: object): this` - Add orbit controls
 
 **Camera**
