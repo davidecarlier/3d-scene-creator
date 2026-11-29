@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Fishing Rig - 3D Scene Creator</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <style>
+    :root {
+      --bg: #0a0a12;
+      --panel: rgba(20, 20, 32, 0.72);
+      --border: rgba(255, 255, 255, 0.1);
+      --border-strong: rgba(255, 255, 255, 0.2);
+      --text: #f4f4fb;
+      --muted: #a3a3b8;
+      --faint: #6b6b82;
+      --cyan: #22d3ee;
+      --teal: #16898c;
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+    }
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { height: 100%; overflow: hidden; background: #9cc4dc; }
+    body { font-family: var(--font); color: var(--text); }
+    #scene { position: fixed; inset: 0; }
+
+    .panel {
+      position: fixed; top: 20px; left: 20px; z-index: 10;
+      width: 290px; max-width: calc(100vw - 40px); max-height: calc(100vh - 100px); overflow: auto;
+      background: var(--panel); backdrop-filter: blur(16px);
+      border: 1px solid var(--border); border-radius: 16px; padding: 20px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .panel .eyebrow { font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--cyan); font-weight: 700; }
+    .panel h1 { font-size: 1.2rem; letter-spacing: -0.01em; margin-top: 6px; }
+    .panel p { color: var(--muted); font-size: 0.84rem; line-height: 1.45; margin-top: 8px; }
+
+    .rigs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 16px; }
+    .rigs button, .overview {
+      font: 600 0.8rem var(--font); color: var(--muted); cursor: pointer;
+      background: rgba(255,255,255,0.05); border: 1px solid var(--border); border-radius: 9px; padding: 8px 6px;
+      transition: color 0.2s, border-color 0.2s, background 0.2s;
+    }
+    .rigs button:hover, .overview:hover { color: var(--text); border-color: var(--border-strong); }
+    .rigs button[aria-pressed="true"] { color: var(--text); border-color: var(--cyan); background: rgba(34, 211, 238, 0.12); }
+
+    .pieces { list-style: none; margin-top: 16px; display: grid; gap: 4px; }
+    .pieces button {
+      width: 100%; display: flex; align-items: baseline; gap: 10px; text-align: left; cursor: pointer;
+      font: 0.84rem var(--font); color: var(--muted);
+      background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 6px 8px;
+    }
+    .pieces button:hover { color: var(--text); background: rgba(255,255,255,0.04); }
+    .pieces button[aria-current="true"] { color: var(--text); border-color: rgba(34, 211, 238, 0.4); background: rgba(34, 211, 238, 0.08); }
+    .pieces .n { font: 600 0.72rem var(--mono); color: var(--faint); min-width: 16px; }
+    .overview { width: 100%; margin-top: 12px; }
+
+    .source {
+      display: inline-flex; align-items: center; gap: 7px; margin-top: 16px;
+      color: var(--muted); text-decoration: none; font-size: 0.78rem; font-weight: 500;
+      transition: color 0.2s;
+    }
+    .source:hover { color: var(--text); }
+
+    .back {
+      position: fixed; top: 22px; right: 22px; z-index: 10;
+      font-size: 0.82rem; color: var(--muted); text-decoration: none;
+      border: 1px solid var(--border); border-radius: 9px; padding: 7px 13px;
+      background: var(--panel); backdrop-filter: blur(10px);
+      transition: color 0.2s, border-color 0.2s;
+    }
+    .back:hover { color: var(--text); border-color: var(--border-strong); }
+
+    /* The number badge the scene anchors next to each piece (scene.addLabel). */
+    .rig-label {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 24px; min-width: 24px; padding: 0 7px; translate: calc(50% + 12px) 0;
+      font: 600 0.72rem var(--font); color: #10202a; cursor: pointer;
+      background: rgba(255,255,255,0.9); border: 1px solid rgba(0,0,0,0.12); border-radius: 999px;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.18); backdrop-filter: blur(6px);
+    }
+    .rig-label:hover { border-color: var(--teal); }
+    .rig-label[data-scelto] { background: var(--teal); border-color: var(--teal); color: #fff; }
+    .rig-label-name { display: none; white-space: nowrap; }
+    .rig-label[data-scelto] .rig-label-name { display: inline; }
+
+    /* The cast / retrieve button the scene adds to its container. */
+    .rig-cast {
+      position: absolute; left: 50%; bottom: 24px; z-index: 10; translate: -50% 0;
+      height: 44px; min-width: 150px; padding: 0 26px; cursor: pointer;
+      font: 650 0.95rem var(--font); color: #fff;
+      background: var(--teal); border: 0; border-radius: 999px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+      transition: filter 0.2s, opacity 0.2s;
+    }
+    .rig-cast:hover { filter: brightness(1.1); }
+    .rig-cast:disabled { opacity: 0.7; cursor: default; }
+
+    @media (max-width: 560px) {
+      .panel { top: auto; bottom: 84px; left: 12px; right: 12px; width: auto; max-height: 40vh; padding: 14px; }
+      .panel p, .source { display: none; }
+      .back { top: 12px; right: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="scene"></div>
+
+  <a class="back" href="/index.html">← All examples</a>
+
+  <div class="panel">
+    <div class="eyebrow">Fishing rig</div>
+    <h1>Cast it, then reel it in</h1>
+    <p>Every piece at real scale, from a rocky shore into the sea. Tap a piece or its number to fly the camera there, even underwater.</p>
+
+    <div class="rigs" role="group" aria-label="Rig">
+      <button type="button" data-rig="float" aria-pressed="true">Float</button>
+      <button type="button" data-rig="bottom" aria-pressed="false">Bottom</button>
+      <button type="button" data-rig="lure" aria-pressed="false">Lure</button>
+    </div>
+
+    <ol class="pieces" id="pieces"></ol>
+    <button type="button" class="overview" id="overview">Overview</button>
+
+    <a class="source" href="https://github.com/davidecarlier/3d-scene-creator/tree/main/website/examples/fishing-rig" target="_blank" rel="noopener">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      View source on GitHub
+    </a>
+  </div>
+
+  <script type="module" src="./index.js"></script>
+</body>
+</html>
