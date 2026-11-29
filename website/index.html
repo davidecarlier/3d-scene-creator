@@ -217,7 +217,7 @@
 
     /* ---------- Examples ---------- */
     .examples { background: var(--bg-soft); border-top: 1px solid var(--border); }
-    .ex-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+    .ex-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
     .ex-card {
       position: relative; display: block;
       background: var(--panel); border: 1px solid var(--border);
@@ -231,6 +231,7 @@
     .ex-2 { background: radial-gradient(120% 120% at 70% 30%, #6366f1, #312e81 55%, #0d0d1a); }
     .ex-3 { background: radial-gradient(120% 120% at 50% 40%, #22d3ee, #6366f1 55%, #1a1130); }
     .ex-4 { background: radial-gradient(120% 120% at 40% 25%, #f472b6, #7c3aed 55%, #150f26); }
+    .ex-5 { background: radial-gradient(120% 120% at 60% 30%, #7dd3fc, #0e7490 55%, #0a1a24); }
     .ex-emoji { position: absolute; bottom: 12px; left: 16px; font-size: 1.7rem; z-index: 2; filter: drop-shadow(0 2px 6px rgba(0,0,0,0.5)); }
     .ex-body { padding: 20px 22px 24px; }
     .ex-body h3 { font-size: 1.12rem; letter-spacing: -0.01em; }
@@ -431,6 +432,15 @@ scene.<span class="t-meth">enablePicking</span>((obj) => {
             <h3>Physics Playground</h3>
             <p>Drop shapes that fall, bounce and stack under gravity, with rigid bodies powered by cannon-es.</p>
             <div class="ex-tags"><span class="tag">enablePhysics</span><span class="tag">addBody</span></div>
+            <span class="ex-go">Open example →</span>
+          </div>
+        </a>
+        <a href="/examples/fishing-rig/index.html" class="ex-card">
+          <div class="ex-thumb ex-5"><span class="ex-emoji">🎣</span></div>
+          <div class="ex-body">
+            <h3>Fishing Rig</h3>
+            <p>Cast a rig from a rocky shore into an animated sea, then reel it in. Every piece at real scale, down to the hook.</p>
+            <div class="ex-tags"><span class="tag">addSky</span><span class="tag">addWater</span><span class="tag">addLabel</span><span class="tag">frameObject</span></div>
             <span class="ex-go">Open example →</span>
           </div>
         </a>

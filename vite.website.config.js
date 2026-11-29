@@ -33,7 +33,8 @@ module.exports = defineConfig({
         beach: resolve(website, 'examples/360-beach/index.html'),
         models: resolve(website, 'examples/load-models/index.html'),
         picking: resolve(website, 'examples/picking/index.html'),
-        physics: resolve(website, 'examples/physics/index.html')
+        physics: resolve(website, 'examples/physics/index.html'),
+        fishing: resolve(website, 'examples/fishing-rig/index.html')
       }
     }
   }
